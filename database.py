@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 from datetime import datetime
@@ -17,6 +18,7 @@ else:
     APP_ROOT = Path(__file__).resolve().parent
 
 DATA_FILE = Path(os.getenv("INVOICE_DATA_FILE", APP_ROOT / "data.xlsx"))
+SQLITE_FILE = DATA_FILE.with_suffix(".sqlite3")
 
 
 SCHEMA = {
@@ -40,6 +42,8 @@ SCHEMA = {
         "ProductName",
         "Description",
         "VendorID",
+        "PurchaseDate",
+        "PurchaseMode",
         "Quantity",
         "CostPrice",
         "Active",
@@ -49,7 +53,9 @@ SCHEMA = {
         "InvoiceID",
         "InvoiceNumber",
         "InvoiceDate",
+        "Mode",
         "CustomerID",
+        "Discount",
         "Total",
         "ShippingTrackingNumber",
         "ShippingDetails",
@@ -64,6 +70,7 @@ SCHEMA = {
         "ProductID",
         "Quantity",
         "SalePrice",
+        "Discount",
         "LineTotal",
     ],
     "ProductLedger": [
@@ -87,23 +94,27 @@ SCHEMA = {
 
 class ExcelDB:
     def __init__(self, file_path: str = DATA_FILE):
-        self.file_path = file_path
+        self.file_path = Path(file_path)
+        self.sqlite_file = self.file_path.with_suffix(".sqlite3")
         self.initialize()
 
     def initialize(self) -> None:
-        if not os.path.exists(self.file_path):
+        self._ensure_excel_schema()
+        self._ensure_sqlite_schema()
+        if self._sqlite_is_empty():
+            self._sync_sqlite_from_excel()
+
+    def _ensure_excel_schema(self) -> None:
+        if not self.file_path.exists():
             wb = Workbook()
             wb.remove(wb.active)
             for sheet_name, columns in SCHEMA.items():
                 ws = wb.create_sheet(sheet_name)
                 ws.append(columns)
             wb["Settings"].append(["NextInvoiceNumber", 1])
-            wb.save(self.file_path)
+            self._safe_save_workbook(wb)
             return
 
-        self.ensure_schema()
-
-    def ensure_schema(self) -> None:
         wb = load_workbook(self.file_path)
         changed = False
         legacy_invoice_rows = []
@@ -141,7 +152,97 @@ class ExcelDB:
             changed = True
 
         if changed:
-            self._safe_save(wb)
+            self._safe_save_workbook(wb)
+
+    def _ensure_sqlite_schema(self) -> None:
+        conn = self._connect_sqlite()
+        try:
+            for sheet_name, columns in SCHEMA.items():
+                col_sql = ", ".join(f'"{column}" TEXT' for column in columns)
+                conn.execute(
+                    f'CREATE TABLE IF NOT EXISTS "{sheet_name}" ({col_sql})'
+                )
+                existing_columns = {
+                    row[1] for row in conn.execute(f'PRAGMA table_info("{sheet_name}")').fetchall()
+                }
+                for column in columns:
+                    if column not in existing_columns:
+                        conn.execute(
+                            f'ALTER TABLE "{sheet_name}" ADD COLUMN "{column}" TEXT'
+                        )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _sqlite_is_empty(self) -> bool:
+        conn = self._connect_sqlite()
+        try:
+            for sheet_name in SCHEMA:
+                row = conn.execute(
+                    f'SELECT COUNT(*) FROM "{sheet_name}"'
+                ).fetchone()
+                if row and row[0] > 0:
+                    return False
+            return True
+        finally:
+            conn.close()
+
+    def _connect_sqlite(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.sqlite_file)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        return conn
+
+    def _safe_save_workbook(self, wb) -> None:
+        temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx")
+        temp_path = temp_file.name
+        temp_file.close()
+        wb.save(temp_path)
+        shutil.move(temp_path, self.file_path)
+
+    def _sync_sqlite_from_excel(self) -> None:
+        wb = load_workbook(self.file_path, read_only=True, data_only=True)
+        conn = self._connect_sqlite()
+        try:
+            for sheet_name, columns in SCHEMA.items():
+                ws = wb[sheet_name]
+                conn.execute(f'DELETE FROM "{sheet_name}"')
+                headers = [cell.value for cell in ws[1]]
+                rows = []
+                for row in ws.iter_rows(min_row=2, values_only=True):
+                    if not any(value is not None for value in row):
+                        continue
+                    rows.append(
+                        tuple("" if value is None else value for value in row)
+                    )
+
+                if rows:
+                    placeholders = ", ".join("?" for _ in columns)
+                    conn.executemany(
+                        f'INSERT INTO "{sheet_name}" ({", ".join(f"\"{column}\"" for column in columns)}) VALUES ({placeholders})',
+                        rows,
+                    )
+            conn.commit()
+        finally:
+            conn.close()
+            wb.close()
+
+    def _sync_excel_from_sqlite(self) -> None:
+        conn = self._connect_sqlite()
+        try:
+            wb = load_workbook(self.file_path)
+            for sheet_name, columns in SCHEMA.items():
+                ws = wb[sheet_name]
+                ws.delete_rows(2, ws.max_row)
+                ws.append(columns)
+                rows = conn.execute(
+                    f'SELECT {", ".join(f"\"{column}\"" for column in columns)} FROM "{sheet_name}"'
+                ).fetchall()
+                for row in rows:
+                    ws.append([row[column] for column in columns])
+            self._safe_save_workbook(wb)
+        finally:
+            conn.close()
 
     def _migrate_legacy_invoice_items(self, wb, legacy_invoice_rows) -> bool:
         if not legacy_invoice_rows or "InvoiceItems" not in wb.sheetnames:
@@ -210,86 +311,95 @@ class ExcelDB:
 
         return changed
 
-    def _load(self):
-        return load_workbook(self.file_path)
-
-    def _safe_save(self, wb) -> None:
-        temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx")
-        temp_path = temp_file.name
-        temp_file.close()
-        wb.save(temp_path)
-        shutil.move(temp_path, self.file_path)
-
     def get_all(self, sheet: str) -> list[dict[str, Any]]:
-        wb = self._load()
-        ws = wb[sheet]
-        headers = [cell.value for cell in ws[1]]
-        rows = []
-
-        for row in ws.iter_rows(min_row=2, values_only=True):
-            if not any(value is not None for value in row):
-                continue
-            rows.append(
+        conn = self._connect_sqlite()
+        try:
+            rows = conn.execute(f'SELECT * FROM "{sheet}"').fetchall()
+            return [
                 {
-                    header: "" if value is None else value
-                    for header, value in zip(headers, row)
+                    key: "" if value is None else value
+                    for key, value in dict(row).items()
                 }
-            )
-
-        return rows
+                for row in rows
+            ]
+        finally:
+            conn.close()
 
     def find_by_id(self, sheet: str, id_column: str, value: Any) -> dict[str, Any] | None:
-        for row in self.get_all(sheet):
-            if str(row.get(id_column)) == str(value):
-                return row
-        return None
+        conn = self._connect_sqlite()
+        try:
+            row = conn.execute(
+                f'SELECT * FROM "{sheet}" WHERE "{id_column}" = ?',
+                (str(value),),
+            ).fetchone()
+            if row is None:
+                return None
+            return {key: "" if val is None else val for key, val in dict(row).items()}
+        finally:
+            conn.close()
 
     def filter_rows(self, sheet: str, **filters: Any) -> list[dict[str, Any]]:
-        result = []
-        for row in self.get_all(sheet):
-            if all(str(row.get(key)) == str(value) for key, value in filters.items()):
-                result.append(row)
-        return result
+        if not filters:
+            return self.get_all(sheet)
+
+        conn = self._connect_sqlite()
+        try:
+            clauses = [f'"{key}" = ?' for key in filters]
+            values = [str(value) for value in filters.values()]
+            rows = conn.execute(
+                f'SELECT * FROM "{sheet}" WHERE {" AND ".join(clauses)}',
+                values,
+            ).fetchall()
+            return [
+                {key: "" if value is None else value for key, value in dict(row).items()}
+                for row in rows
+            ]
+        finally:
+            conn.close()
 
     def insert(self, sheet: str, data: dict[str, Any]) -> None:
-        wb = self._load()
-        ws = wb[sheet]
-        headers = [cell.value for cell in ws[1]]
-        ws.append([data.get(header, "") for header in headers])
-        self._safe_save(wb)
+        conn = self._connect_sqlite()
+        try:
+            columns = [key for key in SCHEMA.get(sheet, []) if key in data]
+            values = [data.get(column, "") for column in columns]
+            placeholders = ", ".join("?" for _ in columns)
+            conn.execute(
+                f'INSERT INTO "{sheet}" ({", ".join(f"\"{column}\"" for column in columns)}) VALUES ({placeholders})',
+                values,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self._sync_excel_from_sqlite()
 
     def update(self, sheet: str, id_column: str, id_value: Any, updates: dict[str, Any]) -> None:
-        wb = self._load()
-        ws = wb[sheet]
-        headers = [cell.value for cell in ws[1]]
-        column_map = {header: index + 1 for index, header in enumerate(headers)}
-
-        for row_num in range(2, ws.max_row + 1):
-            if str(ws.cell(row_num, column_map[id_column]).value) == str(id_value):
-                for key, value in updates.items():
-                    if key in column_map:
-                        ws.cell(row_num, column_map[key]).value = value
-                self._safe_save(wb)
-                return
-
-        raise ValueError(f"{id_value} not found in {sheet}")
+        conn = self._connect_sqlite()
+        try:
+            columns = list(updates.keys())
+            values = [updates[column] for column in columns]
+            values.append(str(id_value))
+            conn.execute(
+                f'UPDATE "{sheet}" SET {", ".join(f"\"{column}\" = ?" for column in columns)} WHERE "{id_column}" = ?',
+                values,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self._sync_excel_from_sqlite()
 
     def delete_where(self, sheet: str, **filters: Any) -> None:
-        wb = self._load()
-        ws = wb[sheet]
-        headers = [cell.value for cell in ws[1]]
-        column_map = {header: index + 1 for index, header in enumerate(headers)}
-
-        for row_num in range(ws.max_row, 1, -1):
-            matched = True
-            for key, value in filters.items():
-                if str(ws.cell(row_num, column_map[key]).value) != str(value):
-                    matched = False
-                    break
-            if matched:
-                ws.delete_rows(row_num)
-
-        self._safe_save(wb)
+        conn = self._connect_sqlite()
+        try:
+            clauses = [f'"{key}" = ?' for key in filters]
+            values = [str(value) for value in filters.values()]
+            conn.execute(
+                f'DELETE FROM "{sheet}" WHERE {" AND ".join(clauses)}',
+                values,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self._sync_excel_from_sqlite()
 
     def deactivate(self, sheet: str, id_column: str, id_value: Any) -> None:
         row = self.find_by_id(sheet, id_column, id_value)
@@ -313,13 +423,14 @@ class ExcelDB:
         return f"{prefix}{max_num + 1:04d}"
 
     def next_int_id(self, sheet: str, id_column: str) -> int:
-        values = []
-        for row in self.get_all(sheet):
-            try:
-                values.append(int(row.get(id_column) or 0))
-            except ValueError:
-                pass
-        return max(values, default=0) + 1
+        conn = self._connect_sqlite()
+        try:
+            row = conn.execute(
+                f'SELECT MAX(CAST("{id_column}" AS INTEGER)) FROM "{sheet}"'
+            ).fetchone()
+            return (row[0] or 0) + 1
+        finally:
+            conn.close()
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         rows = self.filter_rows("Settings", Setting=key)

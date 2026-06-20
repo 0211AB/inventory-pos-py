@@ -9,6 +9,7 @@ class VendorTab(ttk.Frame):
     def __init__(self, parent):
         super().__init__(parent)
         self.selected_id = None
+        self.search_var = tk.StringVar()
         self.name_var = tk.StringVar()
         self.phone_var = tk.StringVar()
         self.build_ui()
@@ -36,11 +37,25 @@ class VendorTab(ttk.Frame):
         self.update_button_states()
 
         columns = ("VendorID", "VendorName", "Phone", "Active")
-        self.tree = ttk.Treeview(self, columns=columns, show="headings")
+        table_frame = ttk.Frame(self)
+        table_frame.pack(fill="both", expand=True, padx=10, pady=10)
+
+        search_frame = ttk.Frame(table_frame)
+        search_frame.pack(fill="x", pady=(0, 6))
+        ttk.Label(search_frame, text="Search:").pack(side="left", padx=(0, 6))
+        ttk.Entry(search_frame, textvariable=self.search_var).pack(side="left", fill="x", expand=True)
+        self.search_var.trace_add("write", lambda *_: self.refresh())
+
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings")
         for column in columns:
             self.tree.heading(column, text=column, anchor="w")
             self.tree.column(column, width=170, anchor="w")
-        self.tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        y_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=y_scroll.set)
+
+        self.tree.pack(side="left", fill="both", expand=True)
+        y_scroll.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self.on_select)
 
     def add_vendor(self):
@@ -100,10 +115,14 @@ class VendorTab(ttk.Frame):
         self.refresh()
 
     def refresh(self):
+        query = self.search_var.get().strip().lower()
         for item in self.tree.get_children():
             self.tree.delete(item)
         for row in db.get_all("Vendors"):
-            self.tree.insert("", "end", values=(row["VendorID"], row["VendorName"], row["Phone"], row["Active"]))
+            values = (row["VendorID"], row["VendorName"], row["Phone"], row["Active"])
+            if query and not any(query in str(value).lower() for value in values):
+                continue
+            self.tree.insert("", "end", values=values)
 
     def on_select(self, _event=None):
         selected = self.tree.selection()

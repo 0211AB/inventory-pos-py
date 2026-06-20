@@ -13,20 +13,28 @@ class InvoiceService:
         customer_id: str,
         items: list[dict[str, Any]],
         shipping: dict[str, Any] | None = None,
+        invoice_date: str | None = None,
+        mode: str | None = None,
+        invoice_discount: float | str | None = None,
     ) -> dict[str, Any]:
         self._validate_inventory(items)
         invoice_id = db.next_int_id("Invoices", "InvoiceID")
         invoice_number = db.next_invoice_number()
-        total = self._total(items, shipping)
         shipping_data = self._shipping_data(shipping)
+        invoice_discount = self._to_float(invoice_discount)
+        total = self._total(items, shipping_data, invoice_discount)
+        invoice_date = invoice_date or datetime.now().strftime("%Y-%m-%d")
+        mode = mode or "Sale"
 
         db.insert(
             "Invoices",
             {
                 "InvoiceID": invoice_id,
                 "InvoiceNumber": invoice_number,
-                "InvoiceDate": datetime.now().strftime("%Y-%m-%d"),
+                "InvoiceDate": invoice_date,
+                "Mode": mode,
                 "CustomerID": customer_id,
+                "Discount": invoice_discount,
                 "Total": total,
                 "ShippingTrackingNumber": shipping_data["tracking_number"],
                 "ShippingDetails": shipping_data["shipping_details"],
@@ -44,16 +52,23 @@ class InvoiceService:
         customer_id: str,
         items: list[dict[str, Any]],
         shipping: dict[str, Any] | None = None,
+        invoice_date: str | None = None,
+        mode: str | None = None,
+        invoice_discount: float | str | None = None,
     ) -> dict[str, Any]:
         self._validate_inventory(items, invoice_id=invoice_id)
         shipping_data = self._shipping_data(shipping)
+        invoice_discount = self._to_float(invoice_discount)
         db.update(
             "Invoices",
             "InvoiceID",
             invoice_id,
             {
+                "InvoiceDate": invoice_date or datetime.now().strftime("%Y-%m-%d"),
+                "Mode": mode or "Sale",
                 "CustomerID": customer_id,
-                "Total": self._total(items, shipping_data),
+                "Discount": invoice_discount,
+                "Total": self._total(items, shipping_data, invoice_discount),
                 "ShippingTrackingNumber": shipping_data["tracking_number"],
                 "ShippingDetails": shipping_data["shipping_details"],
                 "ShippingCost": shipping_data["shipping_cost"],
@@ -87,7 +102,6 @@ class InvoiceService:
             quantity = float(item["quantity"])
             sale_price = float(item["sale_price"])
             line_total = round(quantity * sale_price, 2)
-
             db.insert(
                 "InvoiceItems",
                 {
@@ -97,6 +111,7 @@ class InvoiceService:
                     "ProductID": item["product_id"],
                     "Quantity": quantity,
                     "SalePrice": sale_price,
+                    "Discount": 0,
                     "LineTotal": line_total,
                 },
             )
@@ -153,8 +168,17 @@ class InvoiceService:
             "bill_to_customer": bill_to_customer,
         }
 
-    def _total(self, items: list[dict[str, Any]], shipping: dict[str, Any] | None = None) -> float:
-        subtotal = sum(float(item["quantity"]) * float(item["sale_price"]) for item in items)
+    def _total(
+        self,
+        items: list[dict[str, Any]],
+        shipping: dict[str, Any] | None = None,
+        invoice_discount: float = 0.0,
+    ) -> float:
+        subtotal = sum(
+            float(item["quantity"]) * float(item["sale_price"])
+            for item in items
+        )
+        subtotal = max(0.0, round(subtotal - invoice_discount, 2))
         shipping_data = self._shipping_data(shipping)
         if shipping_data["bill_to_customer"] == "Y":
             subtotal += shipping_data["shipping_cost"]

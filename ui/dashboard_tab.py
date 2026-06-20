@@ -42,11 +42,23 @@ class DashboardTab(ttk.Frame):
         table_frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
         columns = ("Month", "Revenue", "Profit")
+        self.search_var = tk.StringVar()
+        search_frame = ttk.Frame(table_frame)
+        search_frame.pack(fill="x", padx=6, pady=(6, 0))
+        ttk.Label(search_frame, text="Search:").pack(side="left", padx=(0, 6))
+        ttk.Entry(search_frame, textvariable=self.search_var).pack(side="left", fill="x", expand=True)
+        self.search_var.trace_add("write", lambda *_: self.refresh())
+
         self.monthly_tree = ttk.Treeview(table_frame, columns=columns, show="headings")
         for column in columns:
             self.monthly_tree.heading(column, text=column, anchor="w")
             self.monthly_tree.column(column, width=180, anchor="w")
-        self.monthly_tree.pack(fill="both", expand=True, padx=6, pady=6)
+
+        y_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.monthly_tree.yview)
+        self.monthly_tree.configure(yscrollcommand=y_scroll.set)
+
+        self.monthly_tree.pack(side="left", fill="both", expand=True, padx=6, pady=6)
+        y_scroll.pack(side="right", fill="y", pady=6)
 
         for column in range(4):
             cards.columnconfigure(column, weight=1)
@@ -73,14 +85,14 @@ class DashboardTab(ttk.Frame):
         self.vendor_count_var.set(str(summary["active_vendors"]))
         self.units_on_hand_var.set(self.number(summary["units_on_hand"]))
 
+        query = self.search_var.get().strip().lower()
         for item in self.monthly_tree.get_children():
             self.monthly_tree.delete(item)
         for month, sales, profit in summary["monthly_summary"]:
-            self.monthly_tree.insert(
-                "",
-                "end",
-                values=(month, self.money(sales), self.money(profit)),
-            )
+            values = (month, self.money(sales), self.money(profit))
+            if query and not any(query in str(value).lower() for value in values):
+                continue
+            self.monthly_tree.insert("", "end", values=values)
 
     def build_summary(self):
         customers = db.get_all("Customers")
@@ -116,44 +128,73 @@ class DashboardTab(ttk.Frame):
         profit = 0.0
         monthly_summary = {}
         invoice_date_map = {row["InvoiceID"]: row.get("InvoiceDate", "") for row in invoices}
+        invoice_discount_map = {row["InvoiceID"]: self.to_float(row.get("Discount")) for row in invoices}
 
-        for item in invoice_items:
-            product = product_map.get(item["ProductID"], {})
-            quantity = self.to_float(item.get("Quantity"))
-            sale_price = self.to_float(item.get("SalePrice"))
-            cost_price = self.to_float(product.get("CostPrice"))
-            line_sales = quantity * sale_price
-            line_profit = quantity * (sale_price - cost_price)
-            sales += line_sales
-            profit += line_profit
+        for invoice_id, invoice_items_for_invoice in self.group_invoice_items(invoice_items):
+            invoice_discount = invoice_discount_map.get(invoice_id, 0.0)
+            subtotal = 0.0
+            per_item_sales = {}
 
-            row = product_sales.setdefault(
-                item["ProductID"],
-                {
-                    "product_id": item["ProductID"],
-                    "product_name": product.get("ProductName", ""),
-                    "quantity": 0.0,
-                    "sales": 0.0,
-                    "profit": 0.0,
-                },
-            )
-            row["quantity"] += quantity
-            row["sales"] += line_sales
-            row["profit"] += line_profit
+            for item in invoice_items_for_invoice:
+                product = product_map.get(item["ProductID"], {})
+                quantity = self.to_float(item.get("Quantity"))
+                sale_price = self.to_float(item.get("SalePrice"))
+                line_sales = quantity * sale_price
+                subtotal += line_sales
+                per_item_sales[item["ItemID"]] = {
+                    "product": product,
+                    "quantity": quantity,
+                    "sale_price": sale_price,
+                    "line_sales": line_sales,
+                }
 
-            invoice_id = item.get("InvoiceID")
-            invoice_date = str(invoice_date_map.get(invoice_id, ""))
-            if "T" in invoice_date:
-                invoice_date = invoice_date.split("T", 1)[0]
-            if " " in invoice_date:
-                invoice_date = invoice_date.split(" ", 1)[0]
-            month = invoice_date[:7] if len(invoice_date) >= 7 else invoice_date
-            month_data = monthly_summary.setdefault(
-                month,
-                {"sales": 0.0, "profit": 0.0},
-            )
-            month_data["sales"] += line_sales
-            month_data["profit"] += line_profit
+            for item in invoice_items_for_invoice:
+                item_id = item["ItemID"]
+                item_data = per_item_sales.get(item_id, {})
+                if not item_data:
+                    continue
+                product = item_data["product"]
+                quantity = item_data["quantity"]
+                sale_price = item_data["sale_price"]
+                line_sales = item_data["line_sales"]
+                cost_price = self.to_float(product.get("CostPrice"))
+
+                discount_share = 0.0
+                if subtotal > 0 and invoice_discount > 0:
+                    discount_share = invoice_discount * (line_sales / subtotal)
+
+                adjusted_sales = max(0.0, line_sales - discount_share)
+                adjusted_profit = adjusted_sales - (quantity * cost_price)
+
+                sales += adjusted_sales
+                profit += adjusted_profit
+
+                row = product_sales.setdefault(
+                    item["ProductID"],
+                    {
+                        "product_id": item["ProductID"],
+                        "product_name": product.get("ProductName", ""),
+                        "quantity": 0.0,
+                        "sales": 0.0,
+                        "profit": 0.0,
+                    },
+                )
+                row["quantity"] += quantity
+                row["sales"] += adjusted_sales
+                row["profit"] += adjusted_profit
+
+                invoice_date = str(invoice_date_map.get(invoice_id, ""))
+                if "T" in invoice_date:
+                    invoice_date = invoice_date.split("T", 1)[0]
+                if " " in invoice_date:
+                    invoice_date = invoice_date.split(" ", 1)[0]
+                month = invoice_date[:7] if len(invoice_date) >= 7 else invoice_date
+                month_data = monthly_summary.setdefault(
+                    month,
+                    {"sales": 0.0, "profit": 0.0},
+                )
+                month_data["sales"] += adjusted_sales
+                month_data["profit"] += adjusted_profit
 
         monthly_rows = []
         for month in sorted(monthly_summary):
@@ -185,6 +226,13 @@ class DashboardTab(ttk.Frame):
             "units_on_hand": units_on_hand,
             "monthly_summary": monthly_rows,
         }
+
+    def group_invoice_items(self, invoice_items):
+        grouped = {}
+        for item in invoice_items:
+            invoice_id = item.get("InvoiceID")
+            grouped.setdefault(invoice_id, []).append(item)
+        return grouped.items()
 
     def to_float(self, value):
         try:

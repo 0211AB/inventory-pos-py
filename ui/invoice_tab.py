@@ -1,4 +1,5 @@
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
 
@@ -15,10 +16,15 @@ class InvoiceTab(ttk.Frame):
         self.current_items = []
         self.customer_map = {}
         self.product_map = {}
+        self.search_var = tk.StringVar()
+        self.item_search_var = tk.StringVar()
         self.customer_var = tk.StringVar()
+        self.invoice_date_var = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
+        self.invoice_mode_var = tk.StringVar(value="")
         self.product_var = tk.StringVar()
         self.quantity_var = tk.StringVar()
         self.sale_price_var = tk.StringVar()
+        self.discount_var = tk.StringVar(value="0.00")
         self.tracking_var = tk.StringVar()
         self.shipping_details_var = tk.StringVar()
         self.shipping_cost_var = tk.StringVar(value="0.00")
@@ -59,32 +65,62 @@ class InvoiceTab(ttk.Frame):
         ttk.Button(item_buttons, text="Remove Selected Item", command=self.remove_item).pack(side="left", padx=4)
 
         item_columns = ("ProductID", "Product", "Quantity", "SalePrice", "LineTotal")
+        item_search_frame = ttk.Frame(left)
+        item_search_frame.grid(row=5, column=0, columnspan=2, sticky="ew", padx=6, pady=(6, 0))
+        ttk.Label(item_search_frame, text="Search:").pack(side="left", padx=(0, 6))
+        ttk.Entry(item_search_frame, textvariable=self.item_search_var).pack(side="left", fill="x", expand=True)
+        self.item_search_var.trace_add("write", lambda *_: self.refresh_item_tree())
+
         self.item_tree = ttk.Treeview(left, columns=item_columns, show="headings", height=5)
         for column in item_columns:
             self.item_tree.heading(column, text=column, anchor="w")
             self.item_tree.column(column, width=130, anchor="w")
-        self.item_tree.grid(row=5, column=0, columnspan=2, sticky="ew", padx=6, pady=6)
+
+        item_y_scroll = ttk.Scrollbar(left, orient="vertical", command=self.item_tree.yview)
+        self.item_tree.configure(yscrollcommand=item_y_scroll.set)
+
+        self.item_tree.grid(row=6, column=0, columnspan=2, sticky="nsew", padx=6, pady=6)
+        item_y_scroll.grid(row=6, column=2, sticky="ns", pady=6)
+        left.grid_rowconfigure(6, weight=1)
 
         total_frame = ttk.Frame(left)
-        total_frame.grid(row=6, column=0, columnspan=2, pady=4, sticky="w")
+        total_frame.grid(row=8, column=0, columnspan=2, pady=4, sticky="w")
         ttk.Label(total_frame, text="Total").pack(side="left", padx=4)
         ttk.Label(total_frame, textvariable=self.total_var).pack(side="left", padx=4)
 
-        right = ttk.LabelFrame(form, text="Shipping")
+        right = ttk.Frame(form)
         right.grid(row=0, column=1, padx=8, pady=6, sticky="nsew")
+        right.grid_columnconfigure(0, weight=1)
 
-        ttk.Label(right, text="Tracking Number").grid(row=0, column=0, padx=6, pady=4, sticky="w")
-        ttk.Entry(right, textvariable=self.tracking_var, width=58).grid(row=0, column=1, padx=6, pady=4, sticky="w")
+        invoice_info = ttk.LabelFrame(right, text="Invoice Details")
+        invoice_info.grid(row=0, column=0, padx=0, pady=(0, 8), sticky="ew")
+        invoice_info.grid_columnconfigure(1, weight=1)
 
-        ttk.Label(right, text="Shipping Details").grid(row=1, column=0, padx=6, pady=4, sticky="w")
-        ttk.Entry(right, textvariable=self.shipping_details_var, width=58).grid(row=1, column=1, padx=6, pady=4, sticky="w")
+        ttk.Label(invoice_info, text="Invoice Date").grid(row=0, column=0, padx=6, pady=4, sticky="w")
+        ttk.Entry(invoice_info, textvariable=self.invoice_date_var, width=24).grid(row=0, column=1, padx=6, pady=4, sticky="w")
 
-        ttk.Label(right, text="Shipping Cost").grid(row=2, column=0, padx=6, pady=4, sticky="w")
-        ttk.Entry(right, textvariable=self.shipping_cost_var, width=20).grid(row=2, column=1, padx=6, pady=4, sticky="w")
+        ttk.Label(invoice_info, text="Mode").grid(row=1, column=0, padx=6, pady=4, sticky="w")
+        ttk.Entry(invoice_info, textvariable=self.invoice_mode_var, width=24).grid(row=1, column=1, padx=6, pady=4, sticky="w")
 
-        ttk.Label(right, text="Bill to Customer").grid(row=3, column=0, padx=6, pady=4, sticky="w")
+        ttk.Label(invoice_info, text="Discount").grid(row=2, column=0, padx=6, pady=4, sticky="w")
+        ttk.Entry(invoice_info, textvariable=self.discount_var, width=18).grid(row=2, column=1, padx=6, pady=4, sticky="w")
+
+        shipping = ttk.LabelFrame(right, text="Shipping")
+        shipping.grid(row=1, column=0, padx=0, pady=0, sticky="ew")
+        shipping.grid_columnconfigure(1, weight=1)
+
+        ttk.Label(shipping, text="Tracking Number").grid(row=0, column=0, padx=6, pady=4, sticky="w")
+        ttk.Entry(shipping, textvariable=self.tracking_var, width=58).grid(row=0, column=1, padx=6, pady=4, sticky="ew")
+
+        ttk.Label(shipping, text="Shipping Details").grid(row=1, column=0, padx=6, pady=4, sticky="w")
+        ttk.Entry(shipping, textvariable=self.shipping_details_var, width=58).grid(row=1, column=1, padx=6, pady=4, sticky="ew")
+
+        ttk.Label(shipping, text="Shipping Cost").grid(row=2, column=0, padx=6, pady=4, sticky="w")
+        ttk.Entry(shipping, textvariable=self.shipping_cost_var, width=20).grid(row=2, column=1, padx=6, pady=4, sticky="w")
+
+        ttk.Label(shipping, text="Bill to Customer").grid(row=3, column=0, padx=6, pady=4, sticky="w")
         self.bill_to_customer_combo = ttk.Combobox(
-            right,
+            shipping,
             textvariable=self.bill_to_customer_var,
             values=("Yes", "No"),
             state="readonly",
@@ -104,12 +140,26 @@ class InvoiceTab(ttk.Frame):
         self.clear_button.pack(side="left", padx=4)
         self.update_button_states()
 
-        columns = ("InvoiceID", "InvoiceNumber", "Date", "Customer", "Items", "Total")
-        self.tree = ttk.Treeview(self, columns=columns, show="headings")
+        columns = ("InvoiceID", "InvoiceNumber", "Date", "Mode", "Customer", "Items", "Total")
+        table_frame = ttk.Frame(self)
+        table_frame.pack(fill="both", expand=True, padx=10, pady=10)
+
+        search_frame = ttk.Frame(table_frame)
+        search_frame.pack(fill="x", pady=(0, 6))
+        ttk.Label(search_frame, text="Search:").pack(side="left", padx=(0, 6))
+        ttk.Entry(search_frame, textvariable=self.search_var).pack(side="left", fill="x", expand=True)
+        self.search_var.trace_add("write", lambda *_: self.refresh())
+
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings")
         for column in columns:
             self.tree.heading(column, text=column, anchor="w")
             self.tree.column(column, width=150, anchor="w")
-        self.tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        y_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=y_scroll.set)
+
+        self.tree.pack(side="left", fill="both", expand=True)
+        y_scroll.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self.on_select)
 
     def _schedule_customer_filter(self, _event=None):
@@ -181,6 +231,9 @@ class InvoiceTab(ttk.Frame):
                 values["customer_id"],
                 self.current_items,
                 shipping=values["shipping"],
+                invoice_date=values["invoice_date"],
+                mode=values["mode"],
+                invoice_discount=values["invoice_discount"],
             )
         except ValueError as exc:
             messagebox.showerror("Inventory Error", str(exc))
@@ -204,6 +257,9 @@ class InvoiceTab(ttk.Frame):
                 values["customer_id"],
                 self.current_items,
                 shipping=values["shipping"],
+                invoice_date=values["invoice_date"],
+                mode=values["mode"],
+                invoice_discount=values["invoice_discount"],
             )
         except ValueError as exc:
             messagebox.showerror("Inventory Error", str(exc))
@@ -279,15 +335,22 @@ class InvoiceTab(ttk.Frame):
 
         try:
             shipping_cost = float(self.shipping_cost_var.get() or 0)
+            invoice_discount = float(self.discount_var.get() or 0)
         except ValueError:
-            messagebox.showerror("Validation", "Shipping cost must be a number")
+            messagebox.showerror("Validation", "Shipping cost and invoice discount must be numbers")
             return None
         if shipping_cost < 0:
             messagebox.showerror("Validation", "Shipping cost cannot be negative")
             return None
+        if invoice_discount < 0:
+            messagebox.showerror("Validation", "Invoice discount cannot be negative")
+            return None
 
         return {
             "customer_id": self.customer_map[self.customer_var.get()],
+            "invoice_date": self.invoice_date_var.get().strip() or datetime.now().strftime("%Y-%m-%d"),
+            "mode": self.invoice_mode_var.get().strip() or "Sale",
+            "invoice_discount": invoice_discount,
             "shipping": {
                 "tracking_number": self.tracking_var.get().strip(),
                 "shipping_details": self.shipping_details_var.get().strip(),
@@ -321,42 +384,46 @@ class InvoiceTab(ttk.Frame):
 
     def refresh_invoice_tree(self):
         customer_names = {row["CustomerID"]: row["CustomerName"] for row in db.get_all("Customers")}
+        query = self.search_var.get().strip().lower()
 
         for item in self.tree.get_children():
             self.tree.delete(item)
         for row in invoice_service.list_invoices():
             invoice = invoice_service.get_invoice(row["InvoiceID"])
-            self.tree.insert(
-                "",
-                "end",
-                values=(
-                    row["InvoiceID"],
-                    row["InvoiceNumber"],
-                    row["InvoiceDate"],
-                    customer_names.get(row["CustomerID"], ""),
-                    len(invoice["items"]),
-                    row["Total"],
-                ),
+            values = (
+                row["InvoiceID"],
+                row["InvoiceNumber"],
+                row["InvoiceDate"],
+                row.get("Mode", ""),
+                customer_names.get(row["CustomerID"], ""),
+                len(invoice["items"]),
+                row["Total"],
             )
+            if query and not any(query in str(value).lower() for value in values):
+                continue
+            self.tree.insert("", "end", values=values)
 
     def refresh_item_tree(self):
+        query = self.item_search_var.get().strip().lower()
         for item in self.item_tree.get_children():
             self.item_tree.delete(item)
         total = 0.0
         for item in self.current_items:
-            line_total = round(float(item["quantity"]) * float(item["sale_price"]), 2)
-            total += line_total
-            self.item_tree.insert(
-                "",
-                "end",
-                values=(
-                    item["product_id"],
-                    item.get("product_name", ""),
-                    item["quantity"],
-                    item["sale_price"],
-                    line_total,
-                ),
+            line_total = round(
+                float(item["quantity"]) * float(item["sale_price"]),
+                2,
             )
+            values = (
+                item["product_id"],
+                item.get("product_name", ""),
+                item["quantity"],
+                item["sale_price"],
+                line_total,
+            )
+            if query and not any(query in str(value).lower() for value in values):
+                continue
+            self.item_tree.insert("", "end", values=values)
+            total += line_total
         self.total_var.set(f"{total:.2f}")
 
     def on_select(self, _event=None):
@@ -370,7 +437,14 @@ class InvoiceTab(ttk.Frame):
 
         header = invoice["header"]
         self.selected_id = invoice_id
-        self.customer_var.set(f"{customer_names.get(header['CustomerID'], '')} ({header['CustomerID']})")
+        customer_name = customer_names.get(header.get("CustomerID", ""), "")
+        customer_row = db.find_by_id("Customers", "CustomerID", header.get("CustomerID", "")) or {}
+        self.customer_var.set(self.customer_display(customer_row, customer_name))
+        self.invoice_date_var.set(
+            header.get("InvoiceDate", datetime.now().strftime("%Y-%m-%d"))
+        )
+        self.invoice_mode_var.set(header.get("Mode", "Sale"))
+        self.discount_var.set(f"{float(header.get('Discount') or 0):.2f}")
         self.tracking_var.set(header.get("ShippingTrackingNumber", ""))
         self.shipping_details_var.set(header.get("ShippingDetails", ""))
         self.shipping_cost_var.set(f"{float(header.get('ShippingCost') or 0):.2f}")
@@ -390,6 +464,15 @@ class InvoiceTab(ttk.Frame):
         self.refresh_item_tree()
         self.update_button_states()
 
+    def customer_display(self, customer, fallback_name=None):
+        if not customer:
+            return fallback_name or ""
+        phone = customer.get("Phone", "") or ""
+        display = customer.get("CustomerName", fallback_name or "")
+        if phone:
+            display = f"{display} | {phone}"
+        return display
+
     def product_display(self, product, vendor_names=None, stock=None):
         vendor_name = ""
         if vendor_names is None:
@@ -404,9 +487,12 @@ class InvoiceTab(ttk.Frame):
         self.selected_id = None
         self.current_items = []
         self.customer_var.set("")
+        self.invoice_date_var.set(datetime.now().strftime("%Y-%m-%d"))
+        self.invoice_mode_var.set("Sale")
         self.product_var.set("")
         self.quantity_var.set("")
         self.sale_price_var.set("")
+        self.discount_var.set("0.00")
         self.tracking_var.set("")
         self.shipping_details_var.set("")
         self.shipping_cost_var.set("0.00")
@@ -418,3 +504,4 @@ class InvoiceTab(ttk.Frame):
         has_selection = self.selected_id is not None
         self.add_invoice_button.config(state="disabled" if has_selection else "normal")
         self.edit_invoice_button.config(state="normal" if has_selection else "disabled")
+        self.customer_combo.config(state="disabled" if has_selection else "normal")

@@ -190,7 +190,7 @@ class PDFGenerator:
 
         item_table = Table(
             table_data,
-            colWidths=[0.8 * inch, 3.3 * inch, 0.8 * inch, 1.1 * inch, 1.2 * inch],
+            colWidths=[0.6 * inch, 3.3 * inch, 0.7 * inch, 1.0 * inch, 1.1 * inch],
             repeatRows=1,
         )
         item_table.setStyle(
@@ -211,12 +211,15 @@ class PDFGenerator:
         )
 
         subtotal = sum(float(item["LineTotal"] or 0) for item in items)
+        invoice_discount = float(invoice["header"].get("Discount") or 0)
+        discount_display = max(0.0, invoice_discount)
         shipping_display = shipping_cost if billing_yes else 0.0
-        grand_total = subtotal + shipping_display
+        grand_total = subtotal - discount_display + shipping_display
 
         totals_table = Table(
             [
                 [Paragraph("Subtotal", label_style), Paragraph(f"{subtotal:.2f}", body_style)],
+                [Paragraph("Discount", label_style), Paragraph(f"-{discount_display:.2f}", body_style)],
                 [Paragraph("Shipping", label_style), Paragraph(f"{shipping_display:.2f}", body_style)],
                 [Paragraph("Total", label_style), Paragraph(f"{grand_total:.2f}", label_style)],
             ],
